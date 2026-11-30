@@ -2,10 +2,13 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import ts from 'typescript';
+import { replaceOnce, PERMISSIONS_IMPORT, PERMISSIONS_STUB } from './tsModule.mjs';
 
+const file = 'roomApi.ts';
 let source = await readFile(new URL('../src/services/roomApi.ts', import.meta.url), 'utf8');
-source = source.replace("import { ApiError, getStoredAccessToken } from './authApi';", "class ApiError extends Error { constructor(message, status) { super(message); this.status = status; } } const getStoredAccessToken = () => 'test-jwt';");
-source = source.replace('import.meta.env.VITE_API_URL', "'http://api.test'");
+source = replaceOnce(source, PERMISSIONS_IMPORT, PERMISSIONS_STUB, file);
+source = replaceOnce(source, "import { ApiError, getStoredAccessToken } from './authApi';", "class ApiError extends Error { constructor(message, status) { super(message); this.status = status; } } const getStoredAccessToken = () => 'test-jwt';", file);
+source = replaceOnce(source, 'import.meta.env.VITE_API_URL', "'http://api.test'", file);
 const { outputText } = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2020 } });
 const { roomApi } = await import(`data:text/javascript;base64,${Buffer.from(outputText).toString('base64')}`);
 
@@ -38,6 +41,15 @@ test('conflicts are errors, not successful local updates', async () => {
   try {
     globalThis.fetch = async () => Response.json({ title: 'Room already booked' }, { status: 409 });
     await assert.rejects(roomApi.lock(7, { roomIds: [1001] }), error => error.status === 409 && error.message === 'Room already booked');
+  } finally { globalThis.fetch = original; }
+});
+test('403 without detail shows the forbidden message and asks the app to resync permissions', async () => {
+  const original = globalThis.fetch;
+  globalThis.__authFailures = [];
+  try {
+    globalThis.fetch = async () => new Response(null, { status: 403 });
+    await assert.rejects(roomApi.deleteType(7, 8), error => error.status === 403 && error.message === 'Bạn không có quyền thực hiện thao tác này.');
+    assert.deepEqual(globalThis.__authFailures, [403]);
   } finally { globalThis.fetch = original; }
 });
 test('deactivate RoomType accepts empty 204 response', async () => {

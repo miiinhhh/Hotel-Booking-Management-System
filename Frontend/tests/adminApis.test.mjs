@@ -2,11 +2,13 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import ts from 'typescript';
+import { replaceOnce, PERMISSIONS_IMPORT, PERMISSIONS_STUB } from './tsModule.mjs';
 
 // Transpile apiClient.ts
 let apiSource = await readFile(new URL('../src/services/apiClient.ts', import.meta.url), 'utf8');
-apiSource = apiSource.replace("import { getStoredAccessToken } from './authApi';", "const getStoredAccessToken = () => 'test-admin-jwt';");
-apiSource = apiSource.replace("import.meta.env.VITE_API_URL || ''", "'http://api.test'");
+apiSource = replaceOnce(apiSource, PERMISSIONS_IMPORT, PERMISSIONS_STUB, 'apiClient.ts');
+apiSource = replaceOnce(apiSource, "import { getStoredAccessToken } from './authApi';", "const getStoredAccessToken = () => 'test-admin-jwt';", 'apiClient.ts');
+apiSource = replaceOnce(apiSource, "import.meta.env.VITE_API_URL || ''", "'http://api.test'", 'apiClient.ts');
 const { outputText: apiOutput } = ts.transpileModule(apiSource, {
   compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2020 },
 });
