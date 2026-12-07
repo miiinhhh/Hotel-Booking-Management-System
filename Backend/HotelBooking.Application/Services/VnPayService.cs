@@ -59,12 +59,19 @@ public class VnPayService : IVnPayService
 
         if (booking.BookingStatus.Equals("Cancelled", StringComparison.OrdinalIgnoreCase))
         {
-            throw new InvalidOperationException("Cannot initiate payment for a cancelled booking.");
+            throw new InvalidOperationException("Đơn đã bị hủy nên không thể thanh toán.");
         }
 
         if (booking.BookingStatus.Equals("Expired", StringComparison.OrdinalIgnoreCase))
         {
-            throw new InvalidOperationException("Cannot initiate payment for an expired booking.");
+            throw new InvalidOperationException("Đơn đã hết thời gian giữ phòng. Vui lòng đặt lại.");
+        }
+
+        // Đơn hết 15 phút giữ chỗ (kể cả khi worker chưa kịp quét) thì không mở thanh toán mới.
+        var bookingDetails = await _bookingRepository.GetByIdWithDetailsAsync(request.BookingId);
+        if (bookingDetails is { BookingStatus: BookingStatus.Pending, HoldExpiresAt: not null } && bookingDetails.HoldExpiresAt <= DateTime.UtcNow)
+        {
+            throw new InvalidOperationException("Đơn đã hết thời gian giữ phòng. Vui lòng đặt lại.");
         }
 
         var totalPaid = await _paymentRepository.GetTotalPaidAmountAsync(request.BookingId);
@@ -123,6 +130,9 @@ public class VnPayService : IVnPayService
         vnpay.AddRequestData("vnp_TmnCode", _settings.TmnCode);
         vnpay.AddRequestData("vnp_Amount", ((long)(amountToPay * 100)).ToString());
         vnpay.AddRequestData("vnp_CreateDate", now.ToString("yyyyMMddHHmmss"));
+        // Link VNPay hết hạn cùng lúc với thời gian giữ phòng, tránh trả tiền cho đơn đã bị giải phóng.
+        if (bookingDetails is { BookingStatus: BookingStatus.Pending, HoldExpiresAt: not null })
+            vnpay.AddRequestData("vnp_ExpireDate", bookingDetails.HoldExpiresAt.Value.AddHours(7).ToString("yyyyMMddHHmmss"));
         vnpay.AddRequestData("vnp_CurrCode", "VND");
         vnpay.AddRequestData("vnp_IpAddr", string.IsNullOrWhiteSpace(clientIp) ? "127.0.0.1" : clientIp);
         vnpay.AddRequestData("vnp_Locale", "vn");
@@ -133,8 +143,6 @@ public class VnPayService : IVnPayService
 
         var paymentUrl = vnpay.CreateRequestUrl(_settings.BaseUrl, _settings.HashSecret);
 
-        // Fetch booking code for response
-        var bookingDetails = await _bookingRepository.GetByIdAsync(booking.BookingId);
         var bookingCode = bookingDetails?.BookingCode ?? $"BK{booking.BookingId}";
 
         return new VnPayPaymentResponse
@@ -208,60 +216,16 @@ public class VnPayService : IVnPayService
             };
         }
 
-        var bookingDetails = await _bookingRepository.GetByIdAsync(payment.BookingId);
-        var bookingCode = bookingDetails?.BookingCode ?? $"BK{payment.BookingId}";
-
-        // Idempotency: If already marked Paid, return success immediately
-        if (payment.Status == PaymentStatus.Paid)
+        // Chữ ký đã hợp lệ + mã 00 = tiền đã bị trừ → ghi nhận và xử lý đơn. Gọi lại nhiều lần vẫn an toàn.
+        if (responseCode == "00" || payment.Status == PaymentStatus.Paid)
         {
-            return new VnPayCallbackResultDto
-            {
-                Success = true,
-                BookingId = payment.BookingId,
-                BookingCode = bookingCode,
-                TxnRef = txnRef,
-                TransactionNo = transactionNo,
-                Amount = payment.Amount,
-                Status = "Paid",
-                PaidAt = payment.PaidAt,
-                Message = "Giao dịch đã được ghi nhận thanh toán thành công."
-            };
+            await SettlePaidAsync(payment);
+            var settled = await BuildPaidResultAsync(payment, txnRef);
+            settled.TransactionNo = transactionNo;
+            return settled;
         }
 
-        if (responseCode == "00")
-        {
-            var paidAt = DateTime.UtcNow;
-            var updated = await _paymentRepository.UpdateStatusIfPendingAsync(payment.PaymentId, PaymentStatus.Paid.ToString(), paidAt);
-
-            if (updated)
-            {
-                var totalPaid = await _paymentRepository.GetTotalPaidAmountAsync(payment.BookingId);
-                var bookingInfo = await _paymentRepository.GetBookingPaymentInfoAsync(payment.BookingId);
-
-                if (bookingInfo != null)
-                {
-                    await _paymentRepository.UpdateBookingPaymentSummaryAsync(
-                        payment.BookingId,
-                        totalPaid,
-                        bookingInfo.TotalAmount);
-                    await RecoverExpiredBookingAfterPaymentAsync(payment.BookingId, totalPaid);
-                }
-            }
-
-            return new VnPayCallbackResultDto
-            {
-                Success = true,
-                BookingId = payment.BookingId,
-                BookingCode = bookingCode,
-                TxnRef = txnRef,
-                TransactionNo = transactionNo,
-                Amount = payment.Amount,
-                Status = "Paid",
-                PaidAt = paidAt,
-                Message = "Thanh toán thành công."
-            };
-        }
-        else
+        var bookingCode = (await _bookingRepository.GetByIdWithDetailsAsync(payment.BookingId))?.BookingCode ?? $"BK{payment.BookingId}";
         {
             await _paymentRepository.UpdateStatusIfPendingAsync(payment.PaymentId, PaymentStatus.Failed.ToString(), null);
 
@@ -330,24 +294,7 @@ public class VnPayService : IVnPayService
 
         if (responseCode == "00")
         {
-            var paidAt = DateTime.UtcNow;
-            var updated = await _paymentRepository.UpdateStatusIfPendingAsync(payment.PaymentId, PaymentStatus.Paid.ToString(), paidAt);
-
-            if (updated)
-            {
-                var totalPaid = await _paymentRepository.GetTotalPaidAmountAsync(payment.BookingId);
-                var bookingInfo = await _paymentRepository.GetBookingPaymentInfoAsync(payment.BookingId);
-
-                if (bookingInfo != null)
-                {
-                    await _paymentRepository.UpdateBookingPaymentSummaryAsync(
-                        payment.BookingId,
-                        totalPaid,
-                        bookingInfo.TotalAmount);
-                    await RecoverExpiredBookingAfterPaymentAsync(payment.BookingId, totalPaid);
-                }
-            }
-
+            await SettlePaidAsync(payment);
             return VnPayIpnResponse.Success();
         }
         else
@@ -383,6 +330,8 @@ public class VnPayService : IVnPayService
                 throw new UnauthorizedAccessException("You do not have permission to view this payment transaction.");
             }
         }
+
+        if (payment.Status == PaymentStatus.Paid) return await BuildPaidResultAsync(payment, payment.TransactionCode ?? txnRef);
 
         var bookingDetails = await _bookingRepository.GetByIdAsync(payment.BookingId);
         var bookingCode = bookingDetails?.BookingCode ?? $"BK{payment.BookingId}";
@@ -580,69 +529,139 @@ public class VnPayService : IVnPayService
     }
 
     /// <summary>
-    /// Khách trả tiền VNPay đúng lúc đơn vừa hết hạn giữ chỗ (worker đã chuyển sang Expired):
-    ///  - Phòng còn trống → khôi phục đơn sang Confirmed và giữ phòng lại.
-    ///  - Phòng đã có người khác đặt → hủy đơn, chuyển "Chờ hoàn tiền" toàn bộ số đã trả để Staff hoàn lại.
+    /// Ghi nhận tiền VNPay đã trừ (giao dịch có thể đã bị đánh dấu Failed vì khách mở lần thanh toán mới) rồi xử lý đơn.
     /// </summary>
-    private async Task RecoverExpiredBookingAfterPaymentAsync(long bookingId, decimal totalPaid)
+    private async Task SettlePaidAsync(Payment payment)
+    {
+        var paidAt = DateTime.UtcNow;
+        var newlyPaid = payment.Status != PaymentStatus.Paid
+            && await _paymentRepository.MarkPaidByGatewayAsync(payment.PaymentId, paidAt);
+
+        var totalPaid = await _paymentRepository.GetTotalPaidAmountAsync(payment.BookingId);
+        if (newlyPaid)
+        {
+            payment.PaidAt = paidAt;
+            var info = await _paymentRepository.GetBookingPaymentInfoAsync(payment.BookingId);
+            if (info != null)
+                await _paymentRepository.UpdateBookingPaymentSummaryAsync(payment.BookingId, totalPaid, info.TotalAmount);
+        }
+        // Luôn kiểm tra lại: lần trước có thể đã ghi Paid nhưng lỗi giữa chừng trước khi xử lý đơn.
+        await ResolveLatePaymentAsync(payment, totalPaid, newlyPaid);
+    }
+
+    /// <summary>Kết quả trả cho khách sau khi tiền đã trừ: phân biệt đặt được phòng và phải hoàn tiền.</summary>
+    private async Task<VnPayCallbackResultDto> BuildPaidResultAsync(Payment payment, string txnRef)
+    {
+        var booking = await _bookingRepository.GetByIdWithDetailsAsync(payment.BookingId);
+        var refunding = booking is { BookingStatus: BookingStatus.Cancelled, PaymentStatus: "RefundPending" };
+        return new VnPayCallbackResultDto
+        {
+            Success = !refunding,
+            BookingId = payment.BookingId,
+            BookingCode = booking?.BookingCode ?? $"BK{payment.BookingId}",
+            TxnRef = txnRef,
+            Amount = payment.Amount,
+            Status = refunding ? "RefundPending" : "Paid",
+            PaidAt = payment.PaidAt,
+            Message = refunding
+                ? $"Đã nhận {MoneyText.Vnd(payment.Amount)} VNĐ nhưng đơn không còn giữ được phòng. Khách sạn đang xử lý hoàn tiền cho bạn."
+                : "Thanh toán thành công."
+        };
+    }
+
+    /// <summary>
+    /// Tiền VNPay về khi đơn không còn giữ phòng:
+    ///  - Hết hạn, còn phòng (phòng cũ hoặc phòng khác cùng hạng) → khôi phục đơn sang Confirmed.
+    ///  - Hết hạn, hết phòng → hủy đơn, chờ hoàn toàn bộ số đã trả.
+    ///  - Khách đã hủy đơn trong lúc thanh toán → chờ hoàn khoản vừa trả.
+    /// </summary>
+    private async Task ResolveLatePaymentAsync(Payment payment, decimal totalPaid, bool newlyPaid)
     {
         if (totalPaid <= 0m) return;
+        var bookingId = payment.BookingId;
+        // AsNoTracking: không được nạp bản tracked của cùng đơn trước bước giữ phòng (EF sẽ báo trùng khóa).
         var booking = await _bookingRepository.GetByIdWithDetailsAsync(bookingId);
-        if (booking == null || booking.BookingStatus != BookingStatus.Expired) return;
+        if (booking == null) return;
 
         var now = DateTime.UtcNow;
-        booking.BookingStatus = BookingStatus.Confirmed;
-        booking.HoldExpiresAt = null;
-        booking.UpdatedAt = now;
-        // Reserve kiểm tra lại phòng trống (bỏ qua chính đơn này). Chỉ ghi lịch sử khi giữ phòng thành công.
-        if (await _bookingRepository.TrySaveReservedAsync(booking))
-        {
-            await _bookingRepository.AddStatusHistoryAsync(new BookingStatusHistory
-            {
-                BookingId = bookingId,
-                OldStatus = BookingStatus.Expired.ToString(),
-                NewStatus = BookingStatus.Confirmed.ToString(),
-                ChangedByUserId = null,
-                ChangedAt = now,
-                Note = "Thanh toán VNPay về sau khi hết hạn giữ chỗ — phòng vẫn trống nên đơn được khôi phục và xác nhận."
-            });
-            await _bookingRepository.SaveChangesAsync();
-            return;
-        }
+        var oldStatus = booking.BookingStatus;
+        var lapsed = oldStatus == BookingStatus.Expired
+            || (oldStatus == BookingStatus.Pending && booking.HoldExpiresAt != null && booking.HoldExpiresAt <= now);
+        var cancelled = oldStatus == BookingStatus.Cancelled && newlyPaid;
+        if (!lapsed && !cancelled) return;
 
-        // Phòng đã bị đặt: hủy đơn và tạo khoản hoàn toàn bộ số đã trả.
+        if (lapsed && await TryRestoreAsync(booking, oldStatus, now)) return;
+
+        var refund = cancelled ? payment.Amount : totalPaid;
+        var reason = cancelled
+            ? "Thanh toán VNPay về sau khi đơn đã hủy."
+            : "Thanh toán về sau khi hết hạn giữ chỗ và hạng phòng không còn phòng trống.";
         var tracked = await _bookingRepository.GetByIdAsync(bookingId);
         if (tracked == null) return;
         tracked.BookingStatus = BookingStatus.Cancelled;
         tracked.PaymentStatus = "RefundPending";
-        tracked.CancelledAt = now;
-        tracked.CancellationReason = "Thanh toán về sau khi hết hạn giữ chỗ và phòng đã được đặt cho khách khác.";
+        tracked.CancelledAt ??= now;
+        tracked.CancellationReason ??= reason;
         tracked.UpdatedAt = now;
         await _bookingRepository.AddStatusHistoryAsync(new BookingStatusHistory
         {
             BookingId = bookingId,
-            OldStatus = BookingStatus.Expired.ToString(),
+            OldStatus = oldStatus.ToString(),
             NewStatus = BookingStatus.Cancelled.ToString(),
             ChangedByUserId = null,
             ChangedAt = now,
-            Note = $"Thanh toán VNPay về sau khi hết hạn giữ chỗ nhưng phòng không còn trống. Chờ hoàn toàn bộ {HotelBooking.Application.Common.MoneyText.Vnd(totalPaid)} VNĐ cho khách."
+            Note = $"{reason} Chờ hoàn {MoneyText.Vnd(refund)} VNĐ cho khách."
         });
         var existing = await _paymentRepository.GetByBookingIdAsync(bookingId);
-        if (existing == null || !existing.Any(p => p.PaymentType == PaymentType.Refund))
+        if (existing == null || !existing.Any(p => p.PaymentType == PaymentType.Refund && p.Status == PaymentStatus.RefundPending))
         {
             await _paymentRepository.CreateAsync(new Payment
             {
                 BookingId = bookingId,
                 PaymentMethod = PaymentMethod.Deposit,
                 PaymentType = PaymentType.Refund,
-                Amount = totalPaid,
+                Amount = refund,
                 Status = PaymentStatus.RefundPending,
                 TransactionCode = $"REFUND-{tracked.BookingCode}-{now:yyyyMMddHHmmss}",
                 PaidAt = null,
                 CreatedAt = now
             });
         }
-        await _bookingRepository.UpdateAsync(tracked);
         await _bookingRepository.SaveChangesAsync();
+    }
+
+    /// <summary>Giữ lại phòng cho đơn hết hạn; phòng cũ đã có người thì chuyển sang phòng trống cùng hạng.</summary>
+    private async Task<bool> TryRestoreAsync(Booking booking, BookingStatus oldStatus, DateTime now)
+    {
+        booking.BookingStatus = BookingStatus.Confirmed;
+        booking.HoldExpiresAt = null;
+        booking.UpdatedAt = now;
+
+        var restored = await _bookingRepository.TrySaveReservedAsync(booking);
+        if (!restored)
+        {
+            foreach (var detail in booking.BookingDetails)
+            {
+                if (!await _bookingRepository.IsRoomBookedAsync(detail.RoomId, booking.CheckInDate, booking.CheckOutDate, booking.BookingId)) continue;
+                var used = booking.BookingDetails.Select(d => d.RoomId).ToList();
+                var other = await _bookingRepository.FindAlternativeRoomAsync(detail.RoomId, booking.CheckInDate, booking.CheckOutDate, used);
+                if (other == null) return false;
+                detail.RoomId = other.Value;
+            }
+            restored = await _bookingRepository.TrySaveReservedAsync(booking);
+        }
+        if (!restored) return false;
+
+        await _bookingRepository.AddStatusHistoryAsync(new BookingStatusHistory
+        {
+            BookingId = booking.BookingId,
+            OldStatus = oldStatus.ToString(),
+            NewStatus = BookingStatus.Confirmed.ToString(),
+            ChangedByUserId = null,
+            ChangedAt = now,
+            Note = "Thanh toán VNPay về sau khi hết hạn giữ chỗ — hạng phòng vẫn còn trống nên đơn được khôi phục và xác nhận."
+        });
+        await _bookingRepository.SaveChangesAsync();
+        return true;
     }
 }

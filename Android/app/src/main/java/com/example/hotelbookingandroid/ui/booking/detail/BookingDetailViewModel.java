@@ -46,6 +46,14 @@ public class BookingDetailViewModel extends BaseViewModel {
         return bookingRepository.previewCancel(bookingId);
     }
 
+    public LiveData<Resource<BookingModels.ReschedulePreview>> previewReschedule(BookingModels.RescheduleRequest r) {
+        return bookingRepository.previewReschedule(bookingId, r);
+    }
+
+    public LiveData<Resource<BookingModels.BookingDetail>> reschedule(BookingModels.RescheduleRequest r) {
+        return bookingRepository.reschedule(bookingId, r);
+    }
+
     public LiveData<Resource<Boolean>> cancel(String reason) {
         return bookingRepository.cancel(bookingId, reason);
     }

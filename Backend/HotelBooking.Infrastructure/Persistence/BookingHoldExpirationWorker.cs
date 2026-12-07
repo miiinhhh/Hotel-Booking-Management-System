@@ -44,7 +44,9 @@ public sealed class BookingHoldExpirationWorker(
         var expiredBookings = await db.Bookings
             .Where(b => b.BookingStatus == BookingStatus.Pending 
                      && b.HoldExpiresAt != null 
-                     && b.HoldExpiresAt <= now)
+                     && b.HoldExpiresAt <= now
+                     && b.PaymentStatus == "Unpaid")
+            .AsNoTracking()
             .Take(100)
             .ToListAsync(ct);
 
@@ -54,8 +56,13 @@ public sealed class BookingHoldExpirationWorker(
 
         foreach (var booking in expiredBookings)
         {
-            booking.BookingStatus = BookingStatus.Expired;
-            booking.UpdatedAt = now;
+            // Cập nhật có điều kiện: nếu khách vừa thanh toán xong ngay lúc này thì không ghi đè đơn đã xác nhận.
+            var changed = await db.Bookings
+                .Where(b => b.BookingId == booking.BookingId && b.BookingStatus == BookingStatus.Pending
+                         && b.HoldExpiresAt <= now && b.PaymentStatus == "Unpaid")
+                .ExecuteUpdateAsync(u => u.SetProperty(b => b.BookingStatus, BookingStatus.Expired)
+                                          .SetProperty(b => b.UpdatedAt, (DateTime?)now), ct);
+            if (changed == 0) continue;
 
             db.BookingStatusHistory.Add(new BookingStatusHistory
             {

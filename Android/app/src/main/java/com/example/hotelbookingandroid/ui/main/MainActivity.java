@@ -1,5 +1,9 @@
 package com.example.hotelbookingandroid.ui.main;
 
+import com.example.hotelbookingandroid.data.model.auth.CustomerNotification;
+import com.example.hotelbookingandroid.data.repository.AuthRepository;
+import com.example.hotelbookingandroid.ui.common.SingleObserver;
+
 import android.os.Bundle;
 
 import androidx.appcompat.app.AppCompatActivity;
@@ -16,6 +20,7 @@ import com.example.hotelbookingandroid.ui.offers.OffersFragment;
 
 /** Màn hình chính: 4 tab dưới cùng (Khám phá, Đơn của tôi, Ưu đãi, Tài khoản). */
 public class MainActivity extends AppCompatActivity {
+    private ActivityMainBinding binding;
     private static final String TAG_PREFIX = "tab_";
     public static final String EXTRA_STAY_CUSTOMER = "stayCustomer";
 
@@ -28,7 +33,7 @@ public class MainActivity extends AppCompatActivity {
             finish();
             return;
         }
-        ActivityMainBinding binding = ActivityMainBinding.inflate(getLayoutInflater());
+        binding = ActivityMainBinding.inflate(getLayoutInflater());
         setContentView(binding.getRoot());
 
         binding.bottomNav.setOnItemSelectedListener(item -> {
@@ -36,6 +41,24 @@ public class MainActivity extends AppCompatActivity {
             return true;
         });
         if (savedInstanceState == null) binding.bottomNav.setSelectedItemId(R.id.nav_home);
+    }
+
+    /** Số thông báo chưa đọc trên tab Tài khoản. */
+    @Override
+    protected void onResume() {
+        super.onResume();
+        if (binding == null) return;
+        if (!SessionManager.get().isLoggedIn()) {
+            binding.bottomNav.removeBadge(R.id.nav_account);
+            return;
+        }
+        SingleObserver.observe(this, new AuthRepository().notifications(), res -> {
+            if (!res.isSuccess() || res.data == null) return;
+            int unread = 0;
+            for (CustomerNotification n : res.data) if (!n.isRead) unread++;
+            if (unread == 0) binding.bottomNav.removeBadge(R.id.nav_account);
+            else binding.bottomNav.getOrCreateBadge(R.id.nav_account).setNumber(unread);
+        });
     }
 
     /** Giữ instance từng tab bằng show/hide để không mất trạng thái khi chuyển tab. */

@@ -27,6 +27,14 @@ public class PortalRepository {
         return CallExecutor.wrapped(api.updateStatus(bookingId, new PortalModels.UpdateStatusRequest(newStatus, note)));
     }
 
+    public LiveData<Resource<List<PortalModels.RoomOption>>> roomOptions(long bookingId, long currentRoomId) {
+        return CallExecutor.wrapped(api.roomOptions(bookingId, currentRoomId));
+    }
+
+    public LiveData<Resource<Object>> changeRoom(long bookingId, long currentRoomId, long newRoomId) {
+        return CallExecutor.wrapped(api.changeRoom(bookingId, new PortalModels.ChangeRoomRequest(currentRoomId, newRoomId)));
+    }
+
     public LiveData<Resource<Boolean>> noShow(long bookingId, String note) {
         return CallExecutor.wrapped(api.noShow(bookingId, new PortalModels.NoteRequest(note)));
     }

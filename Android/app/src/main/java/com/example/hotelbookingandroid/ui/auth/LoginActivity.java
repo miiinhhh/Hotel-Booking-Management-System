@@ -35,6 +35,8 @@ public class LoginActivity extends AppCompatActivity {
 
         binding.toolbar.setNavigationOnClickListener(v -> finish());
         binding.btnLogin.setOnClickListener(v -> submit());
+        binding.tvForgot.setOnClickListener(v ->
+                new ForgotPasswordFlow(this).start(String.valueOf(binding.etEmail.getText()).trim()));
         binding.tvRegister.setOnClickListener(v -> {
             startActivity(new Intent(this, RegisterActivity.class));
             finish();

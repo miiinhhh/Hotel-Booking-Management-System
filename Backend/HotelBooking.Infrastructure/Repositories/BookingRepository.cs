@@ -196,7 +196,7 @@ public class BookingRepository : IBookingRepository
         if (_roomContext == null || roomIds.Count == 0) return new Dictionary<long, BookingRoomDisplay>();
         var rooms = await _roomContext.Rooms.AsNoTracking()
             .Where(r => roomIds.Contains(r.RoomId))
-            .Select(r => new { r.RoomId, r.RoomType.HotelId, r.RoomType.RoomTypeName, r.RoomNumber })
+            .Select(r => new { r.RoomId, r.RoomTypeId, r.RoomType.HotelId, r.RoomType.RoomTypeName, r.RoomNumber })
             .ToListAsync();
         var hotelIds = rooms.Select(r => r.HotelId).Distinct().ToList();
         // Entity khách sạn trong context này không ánh xạ cột tên → đọc trực tiếp bằng Dapper.
@@ -204,13 +204,26 @@ public class BookingRepository : IBookingRepository
                 _roomContext.Database.GetDbConnection(),
                 "SELECT HotelId, HotelName FROM Hotels WHERE HotelId IN @Ids", new { Ids = hotelIds }))
             .ToDictionary(h => h.HotelId, h => h.HotelName);
-        // Ảnh: ưu tiên ảnh chính của phòng, không có thì ảnh chính của khách sạn.
-        var roomImages = (await _roomContext.RoomImages.AsNoTracking()
-                .Where(i => roomIds.Contains(i.RoomId))
-                .Select(i => new { i.RoomId, i.ImageUrl, i.IsPrimary, i.DisplayOrder })
-                .ToListAsync())
-            .GroupBy(i => i.RoomId)
-            .ToDictionary(g => g.Key, g => g.OrderByDescending(i => i.IsPrimary).ThenBy(i => i.DisplayOrder).First().ImageUrl);
+        // Ảnh theo HẠNG phòng (khách đặt theo hạng): ảnh tải lên của chính phòng → ảnh tải lên của phòng cùng hạng
+        // → ảnh mẫu của phòng → ảnh chính của khách sạn. Giống quy tắc ở trang chi tiết khách sạn.
+        static bool Uploaded(string? url) => url != null && url.StartsWith("/api/", StringComparison.Ordinal);
+        var typeIds = rooms.Select(r => r.RoomTypeId).Distinct().ToList();
+        var typeImages = await (from i in _roomContext.RoomImages.AsNoTracking()
+                                join r in _roomContext.Rooms.AsNoTracking() on i.RoomId equals r.RoomId
+                                where typeIds.Contains(r.RoomTypeId)
+                                select new { i.RoomId, r.RoomTypeId, i.ImageUrl, i.IsPrimary, i.DisplayOrder })
+            .ToListAsync();
+        string? Best(IEnumerable<string?> urls) => urls.FirstOrDefault(Uploaded) ?? urls.FirstOrDefault(u => u != null);
+        var roomImages = typeImages.GroupBy(i => i.RoomId).ToDictionary(g => g.Key,
+            g => g.OrderByDescending(i => i.IsPrimary).ThenBy(i => i.DisplayOrder).Select(i => i.ImageUrl).ToList());
+        var typeUploaded = typeImages.Where(i => Uploaded(i.ImageUrl)).GroupBy(i => i.RoomTypeId).ToDictionary(g => g.Key,
+            g => g.OrderByDescending(i => i.IsPrimary).ThenBy(i => i.RoomId).ThenBy(i => i.DisplayOrder).First().ImageUrl);
+        string? RoomImage(long roomId, int typeId)
+        {
+            var own = roomImages.GetValueOrDefault(roomId);
+            var ownUploaded = own?.FirstOrDefault(Uploaded);
+            return ownUploaded ?? typeUploaded.GetValueOrDefault(typeId) ?? (own == null ? null : Best(own));
+        }
         var hotelImages = (await _roomContext.HotelImages.AsNoTracking()
                 .Where(i => hotelIds.Contains(i.HotelId))
                 .Select(i => new { i.HotelId, i.ImageUrl, i.IsPrimary, i.DisplayOrder })
@@ -222,7 +235,7 @@ public class BookingRepository : IBookingRepository
             r => new BookingRoomDisplay(
                 hotelNames.GetValueOrDefault(r.HotelId, string.Empty),
                 r.RoomTypeName,
-                roomImages.GetValueOrDefault(r.RoomId) ?? hotelImages.GetValueOrDefault(r.HotelId),
+                RoomImage(r.RoomId, r.RoomTypeId) ?? hotelImages.GetValueOrDefault(r.HotelId),
                 r.RoomNumber));
     }
 

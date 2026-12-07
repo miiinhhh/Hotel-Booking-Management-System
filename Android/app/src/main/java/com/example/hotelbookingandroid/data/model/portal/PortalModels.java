@@ -16,6 +16,9 @@ public final class PortalModels {
         public String customerPhone;
         public String customerEmail;
         public List<String> roomNumbers;
+        public List<BookingRoom> rooms;
+        /** false = phòng do hệ thống xếp tạm, lễ tân chưa chốt. */
+        public boolean roomAssigned;
         public List<String> roomTypes;
         public List<String> areas;
         public String checkInDate;
@@ -29,6 +32,24 @@ public final class PortalModels {
         public double depositAmount;
         public String specialRequests;
         public String createdAt;
+    }
+
+    public static class BookingRoom implements Serializable {
+        public long roomId;
+        public String roomNumber;
+    }
+
+    /** GET /api/bookings/{id}/room-options */
+    public static class RoomOption {
+        public long roomId;
+        public String roomNumber;
+        public int floor;
+    }
+
+    public static class ChangeRoomRequest {
+        public final long currentRoomId;
+        public final long newRoomId;
+        public ChangeRoomRequest(long currentRoomId, long newRoomId) { this.currentRoomId = currentRoomId; this.newRoomId = newRoomId; }
     }
 
     public static class StaffMetrics {

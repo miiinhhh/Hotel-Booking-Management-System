@@ -129,6 +129,8 @@ export const VnPayReturnPage: React.FC<VnPayReturnPageProps> = ({
   // Chỉ công nhận thành công khi máy chủ phản hồi trạng thái Paid thực tế
   const isSuccess = result?.status === 'Paid';
   const isPending = result?.status === 'Pending';
+  // Tiền đã trừ nhưng đơn không còn phòng: không được báo thành công, cũng không mời thanh toán lại.
+  const isRefunding = (result?.status ?? urlStatus) === 'RefundPending';
 
   // Thất bại (không phải Paid, không còn chờ VNPay xác nhận): kiểm tra đơn còn giữ phòng để cho thanh toán lại.
   const failed = !loading && !isSuccess && !isPending;
@@ -251,16 +253,16 @@ export const VnPayReturnPage: React.FC<VnPayReturnPageProps> = ({
           </div>
         ) : (
           <div className="space-y-6 py-4">
-            <div className="w-20 h-20 bg-error-container text-error rounded-full flex items-center justify-center mx-auto shadow-sm">
-              <span className="material-symbols-outlined text-4xl">cancel</span>
+            <div className={`w-20 h-20 rounded-full flex items-center justify-center mx-auto shadow-sm ${isRefunding ? 'bg-amber-100 text-amber-600' : 'bg-error-container text-error'}`}>
+              <span className="material-symbols-outlined text-4xl">{isRefunding ? 'currency_exchange' : 'cancel'}</span>
             </div>
 
             <div>
               <h1 className="font-headline-md text-2xl font-bold text-on-surface">
-                Thanh Toán Không Thành Công
+                {isRefunding ? t('vnpay.refunding') : t('vnpay.failedTitle')}
               </h1>
-              <p className="mt-2 text-error font-body-md">
-                {error || result?.message || t('vnpay.failedDefault')}
+              <p className={`mt-2 font-body-md ${isRefunding ? 'text-on-surface-variant' : 'text-error'}`}>
+                {isRefunding ? t('vnpay.refundingHint', { code: result?.bookingCode || urlBookingCode, amount: formatMoney(result?.amount || urlAmount, locale) }) : error || result?.message || t('vnpay.failedDefault')}
               </p>
             </div>
 
@@ -274,8 +276,7 @@ export const VnPayReturnPage: React.FC<VnPayReturnPageProps> = ({
             )}
 
             <div className="bg-surface-container-low rounded-xl p-4 text-sm text-left text-on-surface-variant space-y-1">
-              <p>{t('vnpay.failedTip1')}</p>
-              <p>{t('vnpay.failedTip2')}</p>
+              {isRefunding ? <p>{t('vnpay.refundTip')}</p> : <><p>{t('vnpay.failedTip1')}</p><p>{t('vnpay.failedTip2')}</p></>}
             </div>
 
             <div className="flex flex-col sm:flex-row gap-3 pt-2">

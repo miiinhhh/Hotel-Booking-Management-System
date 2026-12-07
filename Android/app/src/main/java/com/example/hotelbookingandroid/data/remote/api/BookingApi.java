@@ -31,6 +31,12 @@ public interface BookingApi {
     @GET("api/bookings/{id}/preview-cancel")
     Call<ApiResponse<BookingModels.CancellationPreview>> previewCancel(@Path("id") long bookingId);
 
+    @POST("api/bookings/{id}/preview-reschedule")
+    Call<ApiResponse<BookingModels.ReschedulePreview>> previewReschedule(@Path("id") long bookingId, @Body BookingModels.RescheduleRequest request);
+
+    @POST("api/bookings/{id}/reschedule")
+    Call<ApiResponse<BookingModels.BookingDetail>> reschedule(@Path("id") long bookingId, @Body BookingModels.RescheduleRequest request);
+
     @POST("api/bookings/{id}/cancel")
     Call<ApiResponse<Boolean>> cancel(@Path("id") long bookingId, @Body BookingModels.CancelRequest request);
 }

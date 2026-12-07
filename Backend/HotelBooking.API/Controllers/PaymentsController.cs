@@ -426,44 +426,37 @@ public class PaymentsController : BaseAPIController
         [FromServices] IBookingRepository bookingRepo,
         [FromServices] IPaymentRepository paymentRepo)
     {
-        var booking = await bookingRepo.GetByIdAsync(bookingId);
+        // AsNoTracking: phần ghi tiền bên dưới chạy bằng SQL, tránh giữ bản đơn cũ trong bộ nhớ.
+        var booking = await bookingRepo.GetByIdWithDetailsAsync(bookingId);
         if (booking == null) return NotFound(new { success = false, message = "Không tìm thấy đơn đặt phòng." });
+
+        // Nhân viên chỉ được thu tiền đơn có phòng thuộc khu vực mình phụ trách; quản trị viên không giới hạn.
+        if (!User.IsInRole(SystemRoles.Admin)
+            && (GetCurrentUserId() is not long staffId || !await paymentRepo.HasStaffAreaAccessAsync(staffId, bookingId)))
+            return StatusCode(StatusCodes.Status403Forbidden, new { success = false, message = "Đơn này không thuộc khu vực bạn phụ trách, không thể thu tiền." });
 
         if (booking.BookingStatus == BookingStatus.Cancelled)
             return BadRequest(new { success = false, message = "Đơn phòng đã hủy, không thể thu tiền." });
+        if (booking.BookingStatus == BookingStatus.Expired
+            || (booking.BookingStatus == BookingStatus.Pending && booking.HoldExpiresAt <= DateTime.UtcNow))
+            return BadRequest(new { success = false, message = "Đơn đã hết thời gian giữ phòng, không thể thu tiền." });
 
-        var remaining = Math.Max(0, booking.TotalAmount - booking.DepositAmount);
-        var now = DateTime.UtcNow;
+        var collected = await paymentRepo.CollectCashAsync(bookingId,
+            $"CASH-{booking.BookingCode}-{DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()}");
+        if (collected <= 0m)
+            return BadRequest(new { success = false, message = "Đơn đã thanh toán đủ, không cần thu thêm." });
 
-        var payment = new Payment
-        {
-            BookingId = bookingId,
-            Amount = remaining > 0 ? remaining : booking.TotalAmount,
-            PaymentMethod = PaymentMethod.Cash,
-            PaymentType = PaymentType.Payment,
-            Status = PaymentStatus.Paid,
-            TransactionCode = $"CASH-{booking.BookingCode}-{DateTimeOffset.UtcNow.ToUnixTimeSeconds()}",
-            CreatedAt = now,
-            PaidAt = now
-        };
-
-        var paymentId = await paymentRepo.CreateAsync(payment);
-
-        booking.PaymentStatus = "Paid";
-        booking.DepositAmount = booking.TotalAmount;
-        booking.RemainingAmount = 0;
-        booking.UpdatedAt = now;
-        await bookingRepo.UpdateAsync(booking);
-        await bookingRepo.SaveChangesAsync();
+        var totalPaid = await paymentRepo.GetTotalPaidAmountAsync(bookingId);
+        await paymentRepo.UpdateBookingPaymentSummaryAsync(bookingId, totalPaid, booking.TotalAmount);
 
         return Ok(new
         {
             success = true,
-            message = "Đã xác nhận thu tiền mặt / POS thành công.",
-            paymentId,
+            message = $"Đã thu {HotelBooking.Application.Common.MoneyText.Vnd(collected)} VNĐ bằng tiền mặt / POS.",
             bookingId,
-            totalPaid = booking.TotalAmount,
-            remainingAmount = 0
+            collectedAmount = collected,
+            totalPaid,
+            remainingAmount = Math.Max(0m, booking.TotalAmount - totalPaid)
         });
     }
 

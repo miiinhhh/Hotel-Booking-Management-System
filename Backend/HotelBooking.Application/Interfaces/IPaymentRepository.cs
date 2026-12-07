@@ -18,12 +18,19 @@ public interface IPaymentRepository
         string status,
         DateTime? paidAt);
 
+    /// <summary>VNPay xác nhận đã trừ tiền: nhận cả giao dịch đã bị thay bằng lần thanh toán mới (Failed).</summary>
+    Task<bool> MarkPaidByGatewayAsync(long paymentId, DateTime paidAt)
+        => UpdateStatusIfPendingAsync(paymentId, "Paid", paidAt);
+
     Task<bool> UpdateStatusIfPendingAsync(
         long paymentId,
         string status,
         DateTime? paidAt);
 
     Task CancelPendingPaymentsForBookingAsync(long bookingId);
+
+    /// <summary>Ghi nhận thu tiền mặt đúng phần còn thiếu theo các khoản đã trả thực tế; trả về số đã thu (0 = không còn gì để thu).</summary>
+    Task<decimal> CollectCashAsync(long bookingId, string transactionCode) => throw new NotSupportedException();
 
     Task<decimal> GetTotalPaidAmountAsync(long bookingId);
 

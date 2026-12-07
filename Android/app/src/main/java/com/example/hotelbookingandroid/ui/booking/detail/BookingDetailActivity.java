@@ -1,5 +1,10 @@
 package com.example.hotelbookingandroid.ui.booking.detail;
 
+import androidx.core.util.Pair;
+import com.google.android.material.datepicker.CalendarConstraints;
+import com.google.android.material.datepicker.DateValidatorPointForward;
+import com.google.android.material.datepicker.MaterialDatePicker;
+
 import android.content.Context;
 import android.content.Intent;
 import android.os.Bundle;
@@ -30,6 +35,7 @@ public class BookingDetailActivity extends AppCompatActivity {
     private ActivityBookingDetailBinding binding;
     private BookingDetailViewModel viewModel;
     private ReviewModels.Review currentReview;
+    private BookingModels.BookingDetail current;
 
     private final ActivityResultLauncher<Intent> vnPayLauncher = registerForActivityResult(
             new ActivityResultContracts.StartActivityForResult(), result -> viewModel.load());
@@ -50,6 +56,7 @@ public class BookingDetailActivity extends AppCompatActivity {
 
         binding.swipeRefresh.setOnRefreshListener(viewModel::load);
         binding.btnPay.setOnClickListener(v -> pay());
+        binding.btnReschedule.setOnClickListener(v -> pickNewDates());
         binding.btnCancel.setOnClickListener(v -> previewCancel());
         binding.btnReview.setOnClickListener(v -> showReviewDialog());
 
@@ -71,6 +78,7 @@ public class BookingDetailActivity extends AppCompatActivity {
     }
 
     private void render(BookingModels.BookingDetail b) {
+        current = b;
         binding.tvCode.setText(getString(R.string.booking_code_value, b.bookingCode));
         binding.chipStatus.setText(Formatters.bookingStatus(b.bookingStatus));
         StatusStyle.booking(binding.chipStatus, b.bookingStatus);
@@ -104,9 +112,10 @@ public class BookingDetailActivity extends AppCompatActivity {
         UiUtils.visible(binding.tvCancelReason, b.cancellationReason != null);
         binding.tvCancelReason.setText(getString(R.string.cancel_reason_value, b.cancellationReason));
         UiUtils.visible(binding.tvHold, b.canPay() && b.holdExpiresAt != null);
-        binding.tvHold.setText(getString(R.string.hold_value, b.holdExpiresAt != null ? b.holdExpiresAt.replace('T', ' ') : ""));
+        binding.tvHold.setText(getString(R.string.hold_value, b.holdExpiresAt != null ? DateUtils.displayDateTime(b.holdExpiresAt) : ""));
 
         UiUtils.visible(binding.btnPay, b.canPay() && BookingModels.METHOD_DEPOSIT.equals(b.paymentMethod));
+        UiUtils.visible(binding.btnReschedule, b.canCancel());
         UiUtils.visible(binding.btnCancel, b.canCancel());
         UiUtils.visible(binding.btnReview, b.canReview());
         if (b.canReview()) viewModel.loadReview();
@@ -118,6 +127,57 @@ public class BookingDetailActivity extends AppCompatActivity {
             if (res.isError()) UiUtils.toast(this, res.message);
             if (res.isSuccess() && res.data != null) vnPayLauncher.launch(VnPayActivity.intent(this, res.data.paymentUrl));
         });
+    }
+
+    private void pickNewDates() {
+        if (current == null) return;
+        MaterialDatePicker<Pair<Long, Long>> picker = MaterialDatePicker.Builder.dateRangePicker()
+                .setTitleText(R.string.reschedule)
+                .setSelection(new Pair<>(DateUtils.toUtcMillis(current.checkInDate), DateUtils.toUtcMillis(current.checkOutDate)))
+                .setCalendarConstraints(new CalendarConstraints.Builder()
+                        .setValidator(DateValidatorPointForward.from(DateUtils.toUtcMillis(DateUtils.today(0)))).build())
+                .build();
+        picker.addOnPositiveButtonClickListener(sel -> {
+            if (sel.first == null || sel.second == null || sel.first.equals(sel.second)) {
+                UiUtils.toast(this, getString(R.string.err_min_one_night));
+                return;
+            }
+            previewReschedule(new BookingModels.RescheduleRequest(
+                    DateUtils.fromUtcMillis(sel.first), DateUtils.fromUtcMillis(sel.second)));
+        });
+        picker.show(getSupportFragmentManager(), "reschedule");
+    }
+
+    private void previewReschedule(BookingModels.RescheduleRequest request) {
+        SingleObserver.observe(this, viewModel.previewReschedule(request), res -> {
+            binding.btnReschedule.setEnabled(!res.isLoading());
+            if (res.isError()) UiUtils.toast(this, res.message);
+            if (res.isSuccess() && res.data != null) confirmReschedule(request, res.data);
+        });
+    }
+
+    private void confirmReschedule(BookingModels.RescheduleRequest request, BookingModels.ReschedulePreview p) {
+        MaterialAlertDialogBuilder dialog = new MaterialAlertDialogBuilder(this).setTitle(R.string.reschedule);
+        if (!p.roomsAvailable) {
+            dialog.setMessage(R.string.reschedule_unavailable).setPositiveButton(android.R.string.ok, null).show();
+            return;
+        }
+        String message = getString(R.string.reschedule_summary, DateUtils.display(request.newCheckInDate),
+                DateUtils.display(request.newCheckOutDate), DateUtils.nights(request.newCheckInDate, request.newCheckOutDate),
+                Formatters.vnd(p.oldTotalAmount), Formatters.vnd(p.newTotalAmount), Formatters.vnd(p.paidAmount),
+                Formatters.vnd(p.newRemainingAmount));
+        if (p.overpaidAmount > 0) message += "\n" + getString(R.string.reschedule_overpaid, Formatters.vnd(p.overpaidAmount));
+        dialog.setMessage(message)
+                .setNegativeButton(R.string.cancel, null)
+                .setPositiveButton(R.string.confirm, (d, w) -> SingleObserver.observe(this, viewModel.reschedule(request), res -> {
+                    binding.btnReschedule.setEnabled(!res.isLoading());
+                    if (res.isError()) UiUtils.toast(this, res.message);
+                    if (res.isSuccess()) {
+                        UiUtils.toast(this, getString(R.string.reschedule_done));
+                        viewModel.load();
+                    }
+                }))
+                .show();
     }
 
     private void previewCancel() {

@@ -24,6 +24,12 @@ public interface PortalApi {
     @PATCH("api/bookings/{id}/status")
     Call<ApiResponse<Boolean>> updateStatus(@Path("id") long bookingId, @Body PortalModels.UpdateStatusRequest request);
 
+    @GET("api/bookings/{id}/room-options")
+    Call<ApiResponse<List<PortalModels.RoomOption>>> roomOptions(@Path("id") long bookingId, @Query("currentRoomId") long currentRoomId);
+
+    @POST("api/bookings/{id}/change-room")
+    Call<ApiResponse<Object>> changeRoom(@Path("id") long bookingId, @Body PortalModels.ChangeRoomRequest request);
+
     @POST("api/bookings/{id}/no-show")
     Call<ApiResponse<Boolean>> noShow(@Path("id") long bookingId, @Body PortalModels.NoteRequest request);
 

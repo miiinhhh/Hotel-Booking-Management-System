@@ -186,6 +186,58 @@ public class VnPayTests
         Assert.Equal("Order already confirmed", ipn2.Message);
     }
 
+    /// <summary>Tiền về sau khi hết 15 phút: còn phòng cùng hạng thì khôi phục đơn, hết phòng thì chờ hoàn tiền.</summary>
+    [Theory]
+    [InlineData(0, true, 1)]
+    [InlineData(1, true, 2)]
+    [InlineData(2, false, 1)]
+    public async Task LatePayment_RestoresOrRefunds(int roomsTakenByOthers, bool restored, long expectedRoom)
+    {
+        var options = new Microsoft.EntityFrameworkCore.DbContextOptionsBuilder<HotelBooking.Infrastructure.Data.HotelBookingDBContext>();
+        Microsoft.EntityFrameworkCore.InMemoryDbContextOptionsExtensions.UseInMemoryDatabase(options, Guid.NewGuid().ToString());
+        var day = DateOnly.FromDateTime(DateTime.UtcNow).AddDays(10);
+        Booking Make(string code, long room, BookingStatus status) => new()
+        {
+            BookingCode = code, CustomerId = 10, NumberOfGuests = 1, CheckInDate = day, CheckOutDate = day.AddDays(2), BookingStatus = status,
+            PaymentStatus = "Unpaid", TotalAmount = 1000000m,
+            BookingDetails = [new BookingDetail { RoomId = room, NumberOfNights = 2, UnitPrice = 500000, SubTotal = 1000000 }]
+        };
+        long id;
+        using (var seed = new HotelBooking.Infrastructure.Data.HotelBookingDBContext(options.Options))
+        {
+            RoomInventoryTests.Seed(seed);
+            var late = Make("LATE", 1, BookingStatus.Expired);
+            seed.Bookings.Add(late);
+            for (var r = 1; r <= roomsTakenByOthers; r++) seed.Bookings.Add(Make("OTHER" + r, r, BookingStatus.Confirmed));
+            seed.SaveChanges();
+            id = late.BookingId;
+        }
+
+        var txnRef = "STAYLUXE_LATE";
+        var payments = new FakePaymentRepo();
+        payments.StoredPayments[txnRef] = new Payment
+        {
+            PaymentId = 7, BookingId = id, PaymentType = PaymentType.Payment, Amount = 300000m, Status = PaymentStatus.Pending, TransactionCode = txnRef
+        };
+        var query = new SortedList<string, string>(StringComparer.Ordinal) { ["vnp_Amount"] = "30000000", ["vnp_ResponseCode"] = "00", ["vnp_TxnRef"] = txnRef };
+        query["vnp_SecureHash"] = VnPayLibrary.HmacSha512(_testSettings.HashSecret, $"vnp_Amount=30000000&vnp_ResponseCode=00&vnp_TxnRef={txnRef}");
+
+        for (var call = 0; call < 2; call++) // khách tải lại trang kết quả: kết quả không đổi
+        {
+            using var db = new HotelBooking.Infrastructure.Data.HotelBookingDBContext(options.Options);
+            var result = await new VnPayService(payments, new HotelBooking.Infrastructure.Repositories.BookingRepository(db), _testSettings).ProcessReturnCallbackAsync(query);
+            Assert.Equal(restored, result.Success);
+            Assert.Equal(restored ? "Paid" : "RefundPending", result.Status);
+        }
+
+        using var check = new HotelBooking.Infrastructure.Data.HotelBookingDBContext(options.Options);
+        var saved = (await new HotelBooking.Infrastructure.Repositories.BookingRepository(check).GetByIdWithDetailsAsync(id))!;
+        Assert.Equal(restored ? BookingStatus.Confirmed : BookingStatus.Cancelled, saved.BookingStatus);
+        Assert.Equal(expectedRoom, saved.BookingDetails.Single().RoomId);
+        var refund = payments.StoredPayments.Values.SingleOrDefault(p => p.PaymentType == PaymentType.Refund);
+        Assert.Equal(restored ? null : 300000m, refund?.Amount);
+    }
+
     private class FakePaymentRepo : IPaymentRepository
     {
         public Payment? LastCreatedPayment { get; private set; }
@@ -272,7 +324,8 @@ public class VnPayTests
             return Task.CompletedTask;
         }
 
-        public Task<decimal> GetTotalPaidAmountAsync(long bookingId) => Task.FromResult(0m);
+        public Task<decimal> GetTotalPaidAmountAsync(long bookingId) => Task.FromResult(
+            StoredPayments.Values.Where(p => p.BookingId == bookingId && p.Status == PaymentStatus.Paid && p.PaymentType == PaymentType.Payment).Sum(p => p.Amount));
 
         public Task<BookingPaymentInfo?> GetBookingPaymentInfoAsync(long bookingId)
         {

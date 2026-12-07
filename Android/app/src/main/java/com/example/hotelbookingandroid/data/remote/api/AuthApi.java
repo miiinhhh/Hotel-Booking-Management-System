@@ -1,5 +1,14 @@
 package com.example.hotelbookingandroid.data.remote.api;
 
+import com.example.hotelbookingandroid.core.network.ApiResponse;
+import com.example.hotelbookingandroid.data.model.auth.AccountRequests;
+import com.example.hotelbookingandroid.data.model.auth.CustomerNotification;
+import java.util.List;
+import okhttp3.MultipartBody;
+import retrofit2.http.Multipart;
+import retrofit2.http.Part;
+import retrofit2.http.PUT;
+
 import com.example.hotelbookingandroid.data.model.auth.AccountProfile;
 import com.example.hotelbookingandroid.data.model.auth.AuthResponse;
 import com.example.hotelbookingandroid.data.model.auth.LoginRequest;
@@ -29,4 +38,26 @@ public interface AuthApi {
 
     @GET("api/me")
     Call<AccountProfile> me();
+
+    @PUT("api/me")
+    Call<AccountProfile> updateProfile(@Body AccountRequests.UpdateProfile request);
+
+    @POST("api/me/reauthenticate")
+    Call<Object> reauthenticate(@Body AccountRequests.Reauthenticate request);
+
+    @POST("api/me/change-password")
+    Call<Void> changePassword(@Body AccountRequests.ChangePassword request);
+
+    @Multipart
+    @PUT("api/me/avatar")
+    Call<AccountProfile> updateAvatar(@Part MultipartBody.Part file);
+
+    @POST("api/auth/otp/request")
+    Call<AccountRequests.OtpChallenge> requestOtp(@Body AccountRequests.OtpRequest request);
+
+    @POST("api/auth/reset-password")
+    Call<Void> resetPassword(@Body AccountRequests.ResetPassword request);
+
+    @GET("api/me/notifications")
+    Call<ApiResponse<List<CustomerNotification>>> notifications();
 }

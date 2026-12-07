@@ -176,6 +176,45 @@ public class PaymentRepository : IPaymentRepository
         return affectedRows > 0;
     }
 
+    public async Task<bool> MarkPaidByGatewayAsync(long paymentId, DateTime paidAt)
+    {
+        const string sql = """
+            UPDATE Payments SET Status = 'Paid', PaidAt = @PaidAt
+            WHERE PaymentId = @PaymentId AND PaymentType = 'Payment' AND Status IN ('Pending', 'Failed');
+            """;
+        return await _connection.ExecuteAsync(sql, new { PaymentId = paymentId, PaidAt = paidAt }) > 0;
+    }
+
+    public async Task<decimal> CollectCashAsync(long bookingId, string transactionCode)
+    {
+        // Khóa dòng đơn trong giao dịch: bấm hai lần hoặc hai nhân viên cùng thu thì chỉ một lần được ghi.
+        const string sql = """
+            SET XACT_ABORT ON;
+            BEGIN TRAN;
+            DECLARE @Total DECIMAL(18,2), @Due DECIMAL(18,2) = 0;
+
+            SELECT @Total = TotalAmount
+            FROM Bookings WITH (UPDLOCK, HOLDLOCK)
+            WHERE BookingId = @BookingId
+              AND BookingStatus NOT IN ('Cancelled', 'Expired')
+              AND NOT (BookingStatus = 'Pending' AND HoldExpiresAt IS NOT NULL AND HoldExpiresAt <= SYSUTCDATETIME());
+
+            IF @Total IS NOT NULL
+                SELECT @Due = @Total - ISNULL(SUM(Amount), 0)
+                FROM Payments
+                WHERE BookingId = @BookingId AND Status = 'Paid' AND PaymentType = 'Payment';
+
+            IF @Due > 0
+                INSERT INTO Payments (BookingId, PaymentMethod, PaymentType, Amount, Status, TransactionCode, PaidAt, CreatedAt)
+                VALUES (@BookingId, 'Cash', 'Payment', @Due, 'Paid', @Code, SYSUTCDATETIME(), SYSDATETIME());
+            ELSE
+                SET @Due = 0;
+            COMMIT;
+            SELECT @Due;
+            """;
+        return await _connection.ExecuteScalarAsync<decimal>(sql, new { BookingId = bookingId, Code = transactionCode });
+    }
+
     public async Task CancelPendingPaymentsForBookingAsync(long bookingId)
     {
         const string sql = """
@@ -241,12 +280,14 @@ public class PaymentRepository : IPaymentRepository
         const string sql = """
             DECLARE @OldStatus VARCHAR(20);
             DECLARE @CustomerId BIGINT;
+            DECLARE @Hold DATETIME2;
 
-            SELECT @OldStatus = BookingStatus, @CustomerId = CustomerId
+            SELECT @OldStatus = BookingStatus, @CustomerId = CustomerId, @Hold = HoldExpiresAt
             FROM Bookings
             WHERE BookingId = @BookingId;
 
-            IF (@TotalPaid > 0 AND @OldStatus = 'Pending')
+            -- Hết hạn giữ chỗ thì phòng có thể đã bán cho khách khác: không tự xác nhận, phải kiểm tra lại phòng.
+            IF (@TotalPaid > 0 AND @OldStatus = 'Pending' AND (@Hold IS NULL OR @Hold > SYSUTCDATETIME()))
             BEGIN
                 UPDATE Bookings
                 SET

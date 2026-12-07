@@ -1,5 +1,14 @@
 package com.example.hotelbookingandroid.data.repository;
 
+import androidx.lifecycle.MutableLiveData;
+import androidx.lifecycle.Transformations;
+import com.example.hotelbookingandroid.data.model.auth.AccountRequests;
+import com.example.hotelbookingandroid.data.model.auth.CustomerNotification;
+import java.util.List;
+import okhttp3.MediaType;
+import okhttp3.MultipartBody;
+import okhttp3.RequestBody;
+
 import androidx.lifecycle.LiveData;
 import androidx.lifecycle.MediatorLiveData;
 
@@ -36,6 +45,37 @@ public class AuthRepository {
 
     public LiveData<Resource<AccountProfile>> profile() {
         return CallExecutor.raw(api.me());
+    }
+
+    /** Backend bắt buộc xác thực lại bằng mật khẩu trước khi sửa hồ sơ. */
+    public LiveData<Resource<AccountProfile>> updateProfile(String password, AccountRequests.UpdateProfile request) {
+        return Transformations.switchMap(CallExecutor.raw(api.reauthenticate(new AccountRequests.Reauthenticate(password))), res -> {
+            if (res.isSuccess()) return CallExecutor.raw(api.updateProfile(request));
+            Resource<AccountProfile> state = res.isError() ? Resource.<AccountProfile>error(res.message) : Resource.<AccountProfile>loading();
+            return new MutableLiveData<>(state);
+        });
+    }
+
+    public LiveData<Resource<Void>> changePassword(String current, String next) {
+        return CallExecutor.raw(api.changePassword(new AccountRequests.ChangePassword(current, next)));
+    }
+
+    public LiveData<Resource<AccountProfile>> updateAvatar(byte[] bytes, String fileName, String mimeType) {
+        MediaType type = MediaType.parse(mimeType != null ? mimeType : "image/jpeg");
+        return CallExecutor.raw(api.updateAvatar(
+                MultipartBody.Part.createFormData("file", fileName, RequestBody.create(bytes, type))));
+    }
+
+    public LiveData<Resource<AccountRequests.OtpChallenge>> requestPasswordOtp(String email) {
+        return CallExecutor.raw(api.requestOtp(new AccountRequests.OtpRequest(email)));
+    }
+
+    public LiveData<Resource<Void>> resetPassword(String challengeId, String code, String password) {
+        return CallExecutor.raw(api.resetPassword(new AccountRequests.ResetPassword(challengeId, code, password)));
+    }
+
+    public LiveData<Resource<List<CustomerNotification>>> notifications() {
+        return CallExecutor.wrapped(api.notifications());
     }
 
     /** Thu hồi refresh token trên server (bỏ qua lỗi) rồi xóa phiên cục bộ. */

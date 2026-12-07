@@ -34,6 +34,14 @@ public class BookingRepository {
         return CallExecutor.wrapped(api.previewCancel(bookingId));
     }
 
+    public LiveData<Resource<BookingModels.ReschedulePreview>> previewReschedule(long bookingId, BookingModels.RescheduleRequest r) {
+        return CallExecutor.wrapped(api.previewReschedule(bookingId, r));
+    }
+
+    public LiveData<Resource<BookingModels.BookingDetail>> reschedule(long bookingId, BookingModels.RescheduleRequest r) {
+        return CallExecutor.wrapped(api.reschedule(bookingId, r));
+    }
+
     public LiveData<Resource<Boolean>> cancel(long bookingId, String reason) {
         return CallExecutor.wrapped(api.cancel(bookingId, new BookingModels.CancelRequest(reason)));
     }

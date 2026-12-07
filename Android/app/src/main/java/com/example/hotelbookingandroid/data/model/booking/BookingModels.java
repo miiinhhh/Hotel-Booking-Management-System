@@ -159,6 +159,25 @@ public final class BookingModels {
         public String message;
     }
 
+    /** POST /api/bookings/{id}/preview-reschedule và /reschedule */
+    public static class RescheduleRequest {
+        public final String newCheckInDate;
+        public final String newCheckOutDate;
+        public RescheduleRequest(String newCheckInDate, String newCheckOutDate) {
+            this.newCheckInDate = newCheckInDate;
+            this.newCheckOutDate = newCheckOutDate;
+        }
+    }
+
+    public static class ReschedulePreview {
+        public double oldTotalAmount;
+        public double newTotalAmount;
+        public double paidAmount;
+        public double newRemainingAmount;
+        public double overpaidAmount;
+        public boolean roomsAvailable;
+    }
+
     public static class CancelRequest {
         public final String reason;
         public CancelRequest(String reason) { this.reason = reason; }

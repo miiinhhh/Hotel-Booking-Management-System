@@ -28,7 +28,7 @@ public final class ErrorParser {
             JsonObject json = ApiClient.gson().fromJson(body.string(), JsonObject.class);
             if (json == null) return fallback;
             for (String key : new String[]{"detail", "message"}) {
-                if (json.has(key) && json.get(key).isJsonPrimitive()) return json.get(key).getAsString();
+                if (json.has(key) && json.get(key).isJsonPrimitive()) return vietnamese(json.get(key).getAsString());
             }
             if (json.has("errors")) {
                 JsonElement errors = json.get("errors");
@@ -47,6 +47,17 @@ public final class ErrorParser {
             // giữ fallback
         }
         return fallback;
+    }
+
+    /** Một số lỗi xác thực của Backend viết bằng tiếng Anh. */
+    private static String vietnamese(String message) {
+        switch (message) {
+            case "The current password is incorrect.": return "Mật khẩu hiện tại không đúng.";
+            case "The verification code is invalid or has already been used.": return "Mã xác thực không đúng hoặc đã được dùng.";
+            case "Request a new verification code and try again.": return "Mã xác thực đã hết hạn. Vui lòng lấy mã mới.";
+            case "The selected OTP delivery channel is not available.": return "Không gửi được email mã xác thực. Vui lòng thử lại sau.";
+            default: return message;
+        }
     }
 
     public static String from(Throwable t) {

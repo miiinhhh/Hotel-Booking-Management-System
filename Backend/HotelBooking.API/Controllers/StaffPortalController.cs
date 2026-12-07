@@ -286,8 +286,9 @@ public class StaffPortalController(
                 bookingStatus = booking.BookingStatus.ToString(),
                 booking.PaymentStatus,
                 booking.TotalAmount,
-                paidAmount = Math.Max(0, booking.TotalAmount - booking.RemainingAmount),
-                booking.RemainingAmount,
+                // RemainingAmount lúc tạo đơn đã trừ sẵn tiền cọc; khách chưa trả đồng nào thì còn thiếu toàn bộ.
+                paidAmount = booking.PaymentStatus == "Unpaid" ? 0m : Math.Max(0, booking.TotalAmount - booking.RemainingAmount),
+                remainingAmount = booking.PaymentStatus == "Unpaid" ? booking.TotalAmount : booking.RemainingAmount,
                 booking.DepositAmount,
                 refundAmount = refundAmounts.TryGetValue(booking.BookingId, out var ra) ? ra : (decimal?)null,
                 booking.SpecialRequests,

@@ -1,5 +1,10 @@
 package com.example.hotelbookingandroid.ui.portal.bookings;
 
+import com.example.hotelbookingandroid.data.model.portal.PortalModels.BookingRoom;
+import com.example.hotelbookingandroid.data.model.portal.PortalModels.RoomOption;
+import java.util.ArrayList;
+import java.util.List;
+
 import android.content.Context;
 import android.content.Intent;
 import android.net.Uri;
@@ -73,7 +78,10 @@ public class PortalBookingDetailActivity extends AppCompatActivity {
         binding.btnCall.setOnClickListener(v ->
                 startActivity(new Intent(Intent.ACTION_DIAL, Uri.parse("tel:" + b.customerPhone))));
 
-        binding.tvRooms.setText(BookingText.rooms(this, b));
+        String roomText = BookingText.rooms(this, b);
+        if (b.rooms != null && !b.rooms.isEmpty())
+            roomText += " · " + getString(b.roomAssigned ? R.string.room_assigned : R.string.room_tentative);
+        binding.tvRooms.setText(roomText);
         binding.tvDates.setText(getString(R.string.portal_dates_value, DateUtils.display(b.checkInDate),
                 DateUtils.display(b.checkOutDate), DateUtils.nights(b.checkInDate, b.checkOutDate), b.numberOfGuests));
         boolean hasRequests = b.specialRequests != null && !b.specialRequests.isEmpty();
@@ -120,6 +128,10 @@ public class PortalBookingDetailActivity extends AppCompatActivity {
         UiUtils.visible(binding.bottomBar, primary);
 
         // --- Thao tác phụ ---
+        boolean roomEditable = "Pending".equals(status) || "Confirmed".equals(status) || "CheckedIn".equals(status);
+        if (canManage && roomEditable && booking.rooms != null && !booking.rooms.isEmpty()) {
+            addButton(getString(booking.roomAssigned ? R.string.change_room : R.string.assign_room), false, this::pickRoomToChange);
+        }
         boolean active = "Confirmed".equals(status) || "CheckedIn".equals(status) || "CheckedOut".equals(status);
         if (canPay && active && booking.remainingAmount > 0) {
             addSecondary(getString(R.string.action_collect_cash, Formatters.vnd(booking.remainingAmount)),
@@ -143,7 +155,56 @@ public class PortalBookingDetailActivity extends AppCompatActivity {
         return true;
     }
 
+    /** Đơn nhiều phòng: chọn phòng cần xếp trước. */
+    private void pickRoomToChange() {
+        if (booking.rooms.size() == 1) {
+            loadRoomOptions(booking.rooms.get(0));
+            return;
+        }
+        String[] labels = new String[booking.rooms.size()];
+        for (int i = 0; i < labels.length; i++) labels[i] = getString(R.string.room_prefix, booking.rooms.get(i).roomNumber);
+        new MaterialAlertDialogBuilder(this).setTitle(R.string.pick_current_room)
+                .setItems(labels, (d, i) -> loadRoomOptions(booking.rooms.get(i)))
+                .setNegativeButton(R.string.cancel, null).show();
+    }
+
+    private void loadRoomOptions(BookingRoom room) {
+        SingleObserver.observe(this, repository.roomOptions(booking.bookingId, room.roomId), res -> {
+            setBusy(res.isLoading());
+            if (res.isError()) UiUtils.toast(this, res.message);
+            if (res.isSuccess()) showRoomOptions(room, res.data != null ? res.data : new ArrayList<>());
+        });
+    }
+
+    /** Phòng cùng hạng còn trống; nếu chưa chốt thì có thêm lựa chọn giữ phòng xếp tạm. */
+    private void showRoomOptions(BookingRoom room, List<RoomOption> options) {
+        List<Long> ids = new ArrayList<>();
+        List<String> labels = new ArrayList<>();
+        if (!booking.roomAssigned) {
+            ids.add(room.roomId);
+            labels.add(getString(R.string.keep_room, room.roomNumber));
+        }
+        for (RoomOption o : options) {
+            ids.add(o.roomId);
+            labels.add(getString(R.string.room_option, o.roomNumber, o.floor));
+        }
+        if (ids.isEmpty()) {
+            UiUtils.toast(this, getString(R.string.no_room_options));
+            return;
+        }
+        int title = booking.roomAssigned ? R.string.change_room : R.string.assign_room;
+        new MaterialAlertDialogBuilder(this).setTitle(title)
+                .setItems(labels.toArray(new String[0]), (d, i) -> confirmAndRun(getString(title),
+                        getString(R.string.confirm_room, labels.get(i), booking.bookingCode),
+                        () -> repository.changeRoom(booking.bookingId, room.roomId, ids.get(i))))
+                .setNegativeButton(R.string.cancel, null).show();
+    }
+
     private void addSecondary(String label, String confirm, boolean destructive, Supplier<LiveData<? extends Resource<?>>> action) {
+        addButton(label, destructive, () -> confirmAndRun(label, confirm, action));
+    }
+
+    private void addButton(String label, boolean destructive, Runnable onClick) {
         MaterialButton button = new MaterialButton(this, null, com.google.android.material.R.attr.materialButtonOutlinedStyle);
         button.setText(label);
         if (destructive) button.setTextColor(getColor(R.color.md_error));
@@ -151,7 +212,7 @@ public class PortalBookingDetailActivity extends AppCompatActivity {
                 (int) (52 * getResources().getDisplayMetrics().density));
         lp.topMargin = (int) (8 * getResources().getDisplayMetrics().density);
         button.setLayoutParams(lp);
-        button.setOnClickListener(v -> confirmAndRun(label, confirm, action));
+        button.setOnClickListener(v -> onClick.run());
         binding.layoutSecondaryActions.addView(button);
     }
 
